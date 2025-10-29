@@ -57,9 +57,23 @@ struct Gaussian {
 
 struct Splat {
     //TODO: store information for 2D splat rendering
+    pos_size: array<u32, 2>,
+    conic: array<u32, 2>,
+    color_sh: array<u32, 2>,
 };
 
 //TODO: bind your data here
+@group(0) @binding(0)
+var<uniform> camera: CameraUniforms;
+@group(1) @binding(0)
+var<storage, read> gaussians: array<Gaussian>;
+@group(1) @binding(1)
+var<storage, read> sh_coeffs: array<u32>;
+@group(3) @binding(0)
+var<storage, read_write> splats: array<Splat>;
+@group(3) @binding(1)
+var<uniform> render_settings: RenderSettings;
+
 @group(2) @binding(0)
 var<storage, read_write> sort_infos: SortInfos;
 @group(2) @binding(1)
@@ -72,7 +86,21 @@ var<storage, read_write> sort_dispatch: DispatchIndirect;
 /// reads the ith sh coef from the storage buffer 
 fn sh_coef(splat_idx: u32, c_idx: u32) -> vec3<f32> {
     //TODO: access your binded sh_coeff, see load.ts for how it is stored
-    return vec3<f32>(0.0);
+
+    let max_num_coefs = 16u;
+    let coef_offset = c_idx * 3u / 2u;
+    let base_idx = splat_idx * max_num_coefs * 3u / 2u;
+    
+    let packed_rg = sh_coeffs[base_idx + coef_offset];
+    let packed_b = sh_coeffs[base_idx + coef_offset + 1u];
+    let color01 = unpack2x16float(packed_rg);
+    let color23 = unpack2x16float(packed_b);
+
+    if (c_idx % 2u == 0u) {
+        return vec3<f32>(color01.x, color01.y, color23.x);
+    } else {
+        return vec3<f32>(color01.y, color23.x, color23.y);
+    }    
 }
 
 // spherical harmonics evaluation with Condon–Shortley phase
@@ -112,7 +140,138 @@ fn computeColorFromSH(dir: vec3<f32>, v_idx: u32, sh_deg: u32) -> vec3<f32> {
 fn preprocess(@builtin(global_invocation_id) gid: vec3<u32>, @builtin(num_workgroups) wgs: vec3<u32>) {
     let idx = gid.x;
     //TODO: set up pipeline as described in instruction
+    if (idx >= arrayLength(&gaussians)){
+        return;
+    }
 
-    let keys_per_dispatch = workgroupSize * sortKeyPerThread; 
-    // increment DispatchIndirect.dispatchx each time you reach limit for one dispatch of keys
+    let gaussian = gaussians[idx];
+
+    let pos_packed = gaussian.pos_opacity[0];
+    let pos_x = unpack2x16float(pos_packed).x;
+    let pos_y = unpack2x16float(pos_packed).y;
+
+    let z_op_packed = gaussian.pos_opacity[1];
+    let op_z = unpack2x16float(z_op_packed).x;
+    let opacity = unpack2x16float(z_op_packed).y;
+
+    let pos_world = vec4<f32>(pos_x,pos_y,op_z, 1.0);
+
+    // transform to view space
+    let pos_view = camera.view * vec4<f32>(pos_world);
+
+    // project to clip
+    let pos_clip = camera.proj * pos_view;
+
+    // convert to ndc
+    let pos_ndc = pos_clip.xy / pos_clip.w;
+
+    if (pos_ndc.x < -1.2f || pos_ndc.x > 1.2f ||
+        pos_ndc.y < -1.2f || pos_ndc.y > 1.2f ||
+        (camera.view * pos_world).z < 0.0f )
+    {
+        return;
+    }
+
+    let r01 = unpack2x16float(gaussian.rot[0]);
+    let r23 = unpack2x16float(gaussian.rot[1]);
+    let rot = vec4<f32>(r01.x, r01.y, r23.x, r23.y);
+
+    let r = rot.x;
+    let x = rot.y;
+    let y = rot.z;
+    let z = rot.w;
+
+    let R = mat3x3f(
+        1.0f - 2.0f * (y * y + z * z), 2.0f * (x * y - r * z), 2.0f * (x * z + r * y),
+        2.0f * (x * y + r * z), 1.0f - 2.0f * (x * x + z * z), 2.0f * (y * z - r * x),
+        2.0f * (x * z - r * y), 2.0f * (y * z + r * x), 1.0f - 2.0f * (x * x + y * y)
+    );
+
+    let scale01 = unpack2x16float(gaussian.scale[0]);
+    let scale23 = unpack2x16float(gaussian.scale[1]);
+
+    let scale = exp(vec3f(scale01.x, scale01.y, scale23.x));
+
+    let S = mat3x3f(
+        scale.x * render_settings.gaussian_scaling, 0.0f, 0.0f,
+        0.0f, scale.y * render_settings.gaussian_scaling, 0.0f,
+        0.0f, 0.0f, scale.z * render_settings.gaussian_scaling
+    );
+
+    let covar_matrix_3D = transpose(S * R) * S * R;
+
+    let covar_3D = array<f32, 6>(
+        covar_matrix_3D[0][0],
+        covar_matrix_3D[0][1],
+        covar_matrix_3D[0][2],
+        covar_matrix_3D[1][1],
+        covar_matrix_3D[1][2],
+        covar_matrix_3D[2][2],
+    );
+
+    let J = mat3x3f(
+        camera.focal.x / pos_view.z, 0.0f, -(camera.focal.x * pos_view.x) / (pos_view.z * pos_view.z),
+        0.0f, camera.focal.y / pos_view.z, -(camera.focal.y * pos_view.y) / (pos_view.z * pos_view.z),
+        0.0f, 0.0f, 0.0f
+    );
+
+    let W = transpose(mat3x3f(
+        camera.view[0].xyz, camera.view[1].xyz, camera.view[2].xyz
+    ));
+
+    let T = W * J;
+
+    let V = mat3x3f(
+        covar_3D[0], covar_3D[1], covar_3D[2],
+        covar_3D[1], covar_3D[3], covar_3D[4],
+        covar_3D[2], covar_3D[4], covar_3D[5],
+    );
+
+    var covar_matrix_2D = transpose(T) * transpose(V) * T;
+    covar_matrix_2D[0][0] += 0.3f;
+    covar_matrix_2D[1][1] += 0.3f;
+
+    let covar_2D = vec3(
+        covar_matrix_2D[0][0],
+        covar_matrix_2D[0][1],
+        covar_matrix_2D[1][1]
+    );
+
+    let determinant = covar_2D.x * covar_2D.z - (covar_2D.y * covar_2D.y);
+
+    if (determinant == 0.0f) {
+        return;
+    }
+
+    let mid = (covar_2D.x + covar_2D.z) * 0.5f;
+    let lambda1 = mid + sqrt(max(0.1f, mid * mid - determinant));
+    let lambda2 = mid - sqrt(max(0.1f, mid * mid - determinant));
+    let radius = ceil(3.0f * sqrt(max(lambda1, lambda2)));
+
+    let view_dir = normalize(pos_world.xyz - camera.view_inv[3].xyz);
+    let color = computeColorFromSH(view_dir, idx, u32(render_settings.sh_deg));
+
+    let sortKeysIdx = atomicAdd(&sort_infos.keys_size, 1u);
+
+    splats[sortKeysIdx].pos_size[0] = pack2x16float(pos_ndc.xy);
+    splats[sortKeysIdx].pos_size[1] = pack2x16float(vec2(radius, radius) / camera.viewport);
+
+    let conic = vec3f( covar_2D.z / determinant, -covar_2D.y / determinant, covar_2D.x / determinant);
+    let conic01 = pack2x16float(conic.xy);
+    let conic23 = pack2x16float(vec2(conic.z, 1.0f / (1.0f + exp(-opacity))));
+    splats[sortKeysIdx].conic[0] = conic01;
+    splats[sortKeysIdx].conic[1] = conic23;
+    splats[sortKeysIdx].color_sh[0] = pack2x16float(vec2<f32>(color.r, color.g));
+    splats[sortKeysIdx].color_sh[1] = pack2x16float(vec2<f32>(color.b, 1.0f));
+
+    // depth for sort
+    let depth = pos_view.z;
+    sort_depths[sortKeysIdx] = bitcast<u32>(100.0f - depth);
+    sort_indices[sortKeysIdx] = sortKeysIdx;
+
+    let keys_per_dispatch = workgroupSize * sortKeyPerThread;
+
+    if (sortKeysIdx % keys_per_dispatch == 0u) {
+        atomicAdd(&sort_dispatch.dispatch_x, 1u);
+    }    
 }
