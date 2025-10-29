@@ -1,4 +1,4 @@
-import { vec3, mat3, mat4, quat } from 'wgpu-matrix';
+import { vec3, mat4, quat } from 'wgpu-matrix';
 import { Camera } from './camera';
 
 export class CameraControl {
@@ -20,7 +20,9 @@ export class CameraControl {
     this.element.addEventListener('pointermove', this.moveCallback.bind(this));
     this.element.addEventListener('pointerup', this.upCallback.bind(this));
     this.element.addEventListener('wheel', this.wheelCallback.bind(this));
-    this.element.addEventListener('contextmenu', (e) => { e.preventDefault(); });
+    this.element.addEventListener('contextmenu', (e) => {
+      e.preventDefault();
+    });
   }
 
   private panning = false;
@@ -91,4 +93,4 @@ export class CameraControl {
     vec3.add(d, this.camera.position, this.camera.position);
     this.camera.update_buffer();
   }
-};
+}

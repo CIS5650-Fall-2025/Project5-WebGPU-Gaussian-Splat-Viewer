@@ -8,21 +8,21 @@
     All shaders can be found in shaders/radix_sort.wgsl
 */
 
-import radix_sort_wgsl from './radix_sort.wgsl';
+import radix_sort_wgsl from './radix_sort.wgsl?raw';
 import { align } from '../utils/util';
 
 export interface SortStuff {
-  sort: (encoder: GPUCommandEncoder) => void,
-  sort_info_buffer: GPUBuffer,
-  sort_dispatch_indirect_buffer: GPUBuffer,
+  sort: (encoder: GPUCommandEncoder) => void;
+  reset: (encoder: GPUCommandEncoder) => void;
+  sort_info_buffer: GPUBuffer;
+  sort_dispatch_indirect_buffer: GPUBuffer;
 
   // ping-pong
   ping_pong: {
-    sort_indices_buffer: GPUBuffer,
-    sort_depths_buffer: GPUBuffer,
-  }[]
+    sort_indices_buffer: GPUBuffer;
+    sort_depths_buffer: GPUBuffer;
+  }[];
 }
-
 
 function create_ping_pong_buffer(adjusted_count: number, keysize: number, device: GPUDevice) {
   return {
@@ -69,7 +69,7 @@ function create_pipelines(device: GPUDevice) {
     // code: radix_sort_wgsl,
     code: `const rs_mem_dwords = ${C.rs_mem_dwords}u;
     ${radix_sort_wgsl}
-    `
+    `,
   });
 
   const bind_group_layout = device.createBindGroupLayout({
@@ -80,7 +80,7 @@ function create_pipelines(device: GPUDevice) {
         visibility: GPUShaderStage.COMPUTE,
         buffer: {
           type: 'storage',
-        }
+        },
       },
       // histograms
       {
@@ -88,7 +88,7 @@ function create_pipelines(device: GPUDevice) {
         visibility: GPUShaderStage.COMPUTE,
         buffer: {
           type: 'storage',
-        }
+        },
       },
       // keys_a
       {
@@ -96,7 +96,7 @@ function create_pipelines(device: GPUDevice) {
         visibility: GPUShaderStage.COMPUTE,
         buffer: {
           type: 'storage',
-        }
+        },
       },
       // keys_b
       {
@@ -104,7 +104,7 @@ function create_pipelines(device: GPUDevice) {
         visibility: GPUShaderStage.COMPUTE,
         buffer: {
           type: 'storage',
-        }
+        },
       },
       // payload_a
       {
@@ -112,7 +112,7 @@ function create_pipelines(device: GPUDevice) {
         visibility: GPUShaderStage.COMPUTE,
         buffer: {
           type: 'storage',
-        }
+        },
       },
       // payload_b
       {
@@ -120,9 +120,9 @@ function create_pipelines(device: GPUDevice) {
         visibility: GPUShaderStage.COMPUTE,
         buffer: {
           type: 'storage',
-        }
+        },
       },
-    ]
+    ],
   });
 
   const pipeline_layout = device.createPipelineLayout({
@@ -144,7 +144,7 @@ function create_pipelines(device: GPUDevice) {
           rs_radix_log2: C.rs_radix_log2,
           rs_radix_size: C.rs_radix_size,
           rs_keyval_size: C.rs_keyval_size,
-        }
+        },
       },
     }),
     histogram: device.createComputePipeline({
@@ -152,7 +152,7 @@ function create_pipelines(device: GPUDevice) {
       compute: {
         module: module,
         entryPoint: 'calculate_histogram',
-      }
+      },
     }),
     prefix: device.createComputePipeline({
       layout: pipeline_layout,
@@ -162,8 +162,8 @@ function create_pipelines(device: GPUDevice) {
         constants: {
           rs_radix_size: C.histogram_wg_size,
           prefix_wg_size: C.prefix_wg_size,
-        }
-      }
+        },
+      },
     }),
     scatter_odd: device.createComputePipeline({
       layout: pipeline_layout,
@@ -177,8 +177,8 @@ function create_pipelines(device: GPUDevice) {
           rs_radix_size: C.rs_radix_size,
           rs_keyval_size: C.rs_keyval_size,
           scatter_wg_size: C.scatter_wg_size,
-        }
-      }
+        },
+      },
     }),
     scatter_even: device.createComputePipeline({
       layout: pipeline_layout,
@@ -192,11 +192,11 @@ function create_pipelines(device: GPUDevice) {
           rs_radix_size: C.rs_radix_size,
           rs_keyval_size: C.rs_keyval_size,
           scatter_wg_size: C.scatter_wg_size,
-        }
-      }
+        },
+      },
     }),
   };
-};
+}
 
 function get_scatter_histogram_sizes(keysize: number) {
   // as a general rule of thumb, scater_blocks_ru is equal to histo_blocks_ru, except the amount of elements in these two stages is different
@@ -210,12 +210,12 @@ function get_scatter_histogram_sizes(keysize: number) {
   const count_ru_histo = histo_blocks_ru * histo_block_kvs;
 
   return {
-      scatter_block_kvs,
-      scatter_blocks_ru,
-      count_ru_scatter,
-      histo_block_kvs,
-      histo_blocks_ru,
-      count_ru_histo,
+    scatter_block_kvs,
+    scatter_blocks_ru,
+    count_ru_scatter,
+    histo_block_kvs,
+    histo_blocks_ru,
+    count_ru_histo,
   };
 }
 
@@ -227,9 +227,11 @@ function create_histogram_buffer(keysize: number, device: GPUDevice) {
 
   // subgroup and workgroup sizes
   const histo_sg_size = C.histogram_sg_size;
+  /* eslint-disable @typescript-eslint/no-unused-vars */
   const _histo_wg_size = C.histogram_wg_size;
   const _prefix_sg_size = histo_sg_size;
   const _internal_sg_size = histo_sg_size;
+  /* eslint-enable @typescript-eslint/no-unused-vars */
 
   // The "internal" memory map looks like this:
   //   +---------------------------------+ <-- 0
@@ -257,10 +259,19 @@ const num_pass = 4;
 
 export function get_sorter(keysize: number, device: GPUDevice): SortStuff {
   const keys_per_workgroup = C.histogram_wg_size * C.rs_histogram_block_rows;
-  const keys_count_adjusted = (Math.floor((keysize + keys_per_workgroup - 1) / keys_per_workgroup) + 1) * keys_per_workgroup;
+  const keys_count_adjusted =
+    (Math.floor((keysize + keys_per_workgroup - 1) / keys_per_workgroup) + 1) * keys_per_workgroup;
 
   console.log(`keys count adjusted: ${keys_count_adjusted}`); // histogram count
   console.log(`key size: ${keysize}`);
+
+  const nullBuffer = device.createBuffer({
+    label: 'null buffer',
+    size: 4,
+    usage: GPUBufferUsage.COPY_SRC | GPUBufferUsage.COPY_DST,
+  });
+  const nulling_data = new Uint32Array([0]);
+  device.queue.writeBuffer(nullBuffer, 0, nulling_data);
 
   const sort_info_buffer = device.createBuffer({
     label: 'sort info',
@@ -284,8 +295,16 @@ export function get_sorter(keysize: number, device: GPUDevice): SortStuff {
   const histogram_buffer = create_histogram_buffer(keysize, device);
 
   const { scatter_blocks_ru, count_ru_histo } = get_scatter_histogram_sizes(keysize);
-  device.queue.writeBuffer(sort_info_buffer, 0, new Uint32Array([keysize, count_ru_histo, num_pass, 0, 0]));
-  device.queue.writeBuffer(sort_dispatch_indirect_buffer, 0, new Uint32Array([scatter_blocks_ru, 1, 1]));
+  device.queue.writeBuffer(
+    sort_info_buffer,
+    0,
+    new Uint32Array([keysize, count_ru_histo, num_pass, 0, 0]),
+  );
+  device.queue.writeBuffer(
+    sort_dispatch_indirect_buffer,
+    0,
+    new Uint32Array([scatter_blocks_ru, 1, 1]),
+  );
 
   const bind_group = device.createBindGroup({
     label: 'sort',
@@ -297,7 +316,7 @@ export function get_sorter(keysize: number, device: GPUDevice): SortStuff {
       { binding: 3, resource: { buffer: ping_pong[1].sort_depths_buffer } },
       { binding: 4, resource: { buffer: ping_pong[0].sort_indices_buffer } },
       { binding: 5, resource: { buffer: ping_pong[1].sort_indices_buffer } },
-    ]
+    ],
   });
 
   function record_calculate_histogram_indirect(encoder: GPUCommandEncoder) {
@@ -338,7 +357,7 @@ export function get_sorter(keysize: number, device: GPUDevice): SortStuff {
     pass.setBindGroup(0, bind_group);
 
     // assert: passes == 4
-    
+
     pass.setPipeline(pipelines.scatter_even);
     pass.dispatchWorkgroupsIndirect(sort_dispatch_indirect_buffer, 0);
     pass.setPipeline(pipelines.scatter_odd);
@@ -354,7 +373,12 @@ export function get_sorter(keysize: number, device: GPUDevice): SortStuff {
     record_calculate_histogram_indirect(encoder);
     record_prefix_histogram(encoder);
     record_scatter_keys_indirect(encoder);
-  };
+  }
+
+  function reset(encoder: GPUCommandEncoder) {
+    encoder.copyBufferToBuffer(nullBuffer, 0, sort_info_buffer, 0, 4);
+    encoder.copyBufferToBuffer(nullBuffer, 0, sort_dispatch_indirect_buffer, 0, 4);
+  }
 
   return {
     sort_info_buffer,
@@ -362,5 +386,6 @@ export function get_sorter(keysize: number, device: GPUDevice): SortStuff {
     ping_pong,
 
     sort,
+    reset,
   };
 }
