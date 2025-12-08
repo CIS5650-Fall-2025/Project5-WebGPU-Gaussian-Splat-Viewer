@@ -103,6 +103,42 @@ fn computeColorFromSH(dir: vec3<f32>, v_idx: u32, sh_deg: u32) -> vec3<f32> {
     return  max(vec3<f32>(0.), result);
 }
 
+fn quaternion_to_rotation_matrix(q: vec4<f32>) -> mat3x3<f32> {
+    let r = q.x;
+    let x = q.y;
+    let y = q.z;
+    let z = q.w;
+    return mat3x3<f32>(
+        1.f - 2.f * (y * y + z * z), 2.f * (x * y - r * z), 2.f * (x * z + r * y),
+        2.f * (x * y + r * z), 1.f - 2.f * (x * x + z * z), 2.f * (y * z - r * x),
+        2.f * (x * z - r * y), 2.f * (y * z + r * x), 1.f - 2.f * (x * x + y * y),
+    );
+}
+
+fn view_position_to_jacobian_matrix(pos_view: vec4<f32>, focal: vec2<f32>) -> mat3x3<f32> {
+    let x_view = pos_view.x;
+    let y_view = pos_view.y;
+    let z_view = pos_view.z;
+    let fx = focal.x;
+    let fy = focal.y;
+    return mat3x3<f32>(
+        fx / z_view, 0.0f, -fx * x_view / (z_view * z_view),
+        0.0f, fy / z_view, -fy * y_view / (z_view * z_view),
+        0.0f, 0.0f, 0.0f,
+    );
+}
+
+fn cov3d_to_cov2d(
+    mat_cov3d: mat3x3<f32>,
+    mat_jacobian: mat3x3<f32>,
+    view_matrix: mat4x4<f32>
+) -> vec3<f32> {
+    let mat_view = mat3x3<f32>(view_matrix[0].xyz, view_matrix[1].xyz, view_matrix[2].xyz);
+    let mat_t = transpose(mat_view) * mat_jacobian;
+    let mat_cov = transpose(mat_t) * mat_cov3d * mat_t;
+    return vec3<f32>(mat_cov[0][0] + 0.3f, mat_cov[0][1], mat_cov[1][1] + 0.3f);
+}
+
 @compute @workgroup_size(workgroupSize,1,1)
 fn preprocess(@builtin(global_invocation_id) gid: vec3<u32>, @builtin(num_workgroups) wgs: vec3<u32>) {
     let idx = gid.x;
@@ -115,24 +151,19 @@ fn preprocess(@builtin(global_invocation_id) gid: vec3<u32>, @builtin(num_workgr
     let zw = unpack2x16float(gaussian.pos_opacity[1]);
     let pos_world = vec4<f32>(xy.x, xy.y, zw.x, 1.0f);
     let pos_view = camera.view * pos_world;
-    let pos_clip = camera.proj * pos_view;
-    let pos_ndc = pos_clip.xyz / pos_clip.w;
 
-    if (abs(pos_ndc.x) > 1.2f || abs(pos_ndc.y) > 1.2f || pos_view.z < 0.0f) {
+    // z culling
+    if (pos_view.z < 1e-3f) {
         return;
     }
 
-    // jacobian
-    let x_view = pos_view.x;
-    let y_view = pos_view.y;
-    let z_view = pos_view.z;
-    let fx = camera.focal.x;
-    let fy = camera.focal.y;
-    let mat_jacobian = mat3x3<f32>(
-        fx / z_view, 0.0f, -fx * x_view / (z_view * z_view),
-        0.0f, fy / z_view, -fy * y_view / (z_view * z_view),
-        0.0f, 0.0f, 0.0f,
-    );
+    let pos_clip = camera.proj * pos_view;
+    let pos_ndc = pos_clip.xyz / (pos_clip.w + 1e-6f);
+
+    // xy culling
+    if (abs(pos_ndc.x) > 1.2f || abs(pos_ndc.y) > 1.2f) {
+        return;
+    }
 
     // scaling
     let s01 = unpack2x16float(gaussian.scale[0]);
@@ -151,42 +182,33 @@ fn preprocess(@builtin(global_invocation_id) gid: vec3<u32>, @builtin(num_workgr
             unpack2x16float(gaussian.rot[1]),
         )
     );
-    let x = quaternion.y;
-    let y = quaternion.z;
-    let z = quaternion.w;
-    let w = quaternion.x;
-    let mat_rotation = mat3x3<f32>(
-        1.f - 2.f * (y * y + z * z), 2.f * (x * y - w * z), 2.f * (x * z + w * y),
-        2.f * (x * y + w * z), 1.f - 2.f * (x * x + z * z), 2.f * (y * z - w * x),
-        2.f * (x * z - w * y), 2.f * (y * z + w * x), 1.f - 2.f * (x * x + y * y),
-    );
+    let mat_rotation = quaternion_to_rotation_matrix(quaternion);
+
+    // jacobian
+    let mat_jacobian = view_position_to_jacobian_matrix(pos_view, camera.focal);
 
     // cov3d
     let mat_m = mat_scale * mat_rotation;
     let mat_cov3d = transpose(mat_m) * mat_m;
 
     // cov2d
-    let mat_view = mat3x3<f32>(camera.view[0].xyz, camera.view[1].xyz, camera.view[2].xyz);
-    let mat_t = mat_jacobian * mat_view;
-    let mat_cov = mat_t * mat_cov3d * transpose(mat_t);
-    let cov = vec3<f32>(
-        mat_cov[0][0] + 0.3f,
-        mat_cov[0][1],
-        mat_cov[1][1] + 0.3f,
-    );
-    
+    let vec_cov2d = cov3d_to_cov2d(mat_cov3d, mat_jacobian, camera.view);
+
     // radius
-	let det = (cov.x * cov.z - cov.y * cov.y);
-	if (det == 0.0f) {
+    let a = vec_cov2d.x;
+    let b = vec_cov2d.y;
+    let c = vec_cov2d.z;
+	let det = (a * c - b * b);
+	if (det <= 0.0f) {
         return;
     }
-    let mid = 0.5f * (cov.x + cov.z);
+    let mid = 0.5f * (a + c);
 	let lambda1 = mid + sqrt(max(0.1f, mid * mid - det));
 	let lambda2 = mid - sqrt(max(0.1f, mid * mid - det));
-	let radius = ceil(3.f * sqrt(max(lambda1, lambda2)));
+	let radius = ceil(3.0f * sqrt(max(lambda1, lambda2)));
 
 	let det_inv = 1.0f / det;
-	let conic = vec3<f32>(cov.z * det_inv, -cov.y * det_inv, cov.x * det_inv);
+	let conic = vec3<f32>(c * det_inv, -b * det_inv, a * det_inv);
 
     let rgb = computeColorFromSH(normalize(pos_view.xyz), idx, u32(settings.sh_deg));
     let opacity = 1.0f / (1.0f + exp(-zw.y));
@@ -194,7 +216,7 @@ fn preprocess(@builtin(global_invocation_id) gid: vec3<u32>, @builtin(num_workgr
     let write_idx = atomicAdd(&sort_infos.keys_size, 1u);
 
     sort_indices[write_idx] = write_idx;
-    sort_depths[write_idx] = 0xFFFFFFFFu - bitcast<u32>(-pos_view.z);
+    sort_depths[write_idx] = 0xFFFFFFFFu ^ bitcast<u32>(-pos_view.z);
 
     splats[write_idx].center = pack2x16float(pos_ndc.xy);
     splats[write_idx].size = pack2x16float(0.5f * camera.viewport);

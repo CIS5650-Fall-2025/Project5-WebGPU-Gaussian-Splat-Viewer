@@ -45,7 +45,7 @@ fn vs_main(
     out.position = vec4<f32>(center + offset, 0.0f, 1.0f);
     out.rgba = vec4<f32>(rg, ba.x, 1.0f);
     out.opacity = ba.y;
-    out.center = vec2<f32>(center.x + 1.0f, -center.y + 1.0f) * size;
+    out.center = vec2<f32>(center.x + 1.0f, -center.y + 1.0f) * size - 1.0f;
     out.conic = conic;
     return out;
 }
@@ -62,7 +62,7 @@ fn fs_main(in: VertexOutput) -> @location(0) vec4<f32> {
 
     let prod = x * rx * rx + z * ry * ry + 2.0f * y * rx * ry;
 
-    if (prod < 0.0f) {
+    if (prod <= 0.0f) {
         discard;
     }
 
