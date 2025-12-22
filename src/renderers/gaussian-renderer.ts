@@ -75,11 +75,13 @@ export default function get_renderer(
     const splatParamsView = new Float32Array([
         1.0, //gaussian_scaling
         pc.sh_deg, // sh_deg
+        0.0, // padded_byte_0
+        0.0, // padded_byte_1
     ]);
     const splatParamsBuffer = createBuffer(
         device,
         "splat params buffer",
-        splatParamsView.byteLength, // simpler
+        splatParamsView.byteLength,
         GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST,
         splatParamsView.buffer,
     );
@@ -88,6 +90,7 @@ export default function get_renderer(
     //    Create Compute Pipeline and Bind Groups
     // ===============================================
     const preprocessDataDumpBindGroupLayout = device.createBindGroupLayout({
+        label: "preprocess data dump bind group layout",
         entries: [
             {
                 binding: 0,
@@ -108,21 +111,23 @@ export default function get_renderer(
     });
 
     const uniformsBindGroupLayout = device.createBindGroupLayout({
+        label: "uniforms bind group layout",
         entries: [
             {
                 binding: 0,
                 visibility: GPUShaderStage.COMPUTE,
-                buffer: { type: "uniform" }, // splatParams
+                buffer: { type: "uniform" }, // camUnifs
             },
             {
                 binding: 1,
                 visibility: GPUShaderStage.COMPUTE,
-                buffer: { type: "uniform" }, // camUnifs
+                buffer: { type: "uniform" }, // splatParams
             },
         ],
     });
 
     const sortBindGroupLayout = device.createBindGroupLayout({
+        label: "sort bind group layout",
         entries: [
             {
                 binding: 0,
@@ -148,17 +153,21 @@ export default function get_renderer(
     });
 
     const preprocessPipelineLayout = device.createPipelineLayout({
+        label: "preprocess pipeline layout",
         bindGroupLayouts: [
             preprocessDataDumpBindGroupLayout, // group(0)
             uniformsBindGroupLayout, // group(1)
             sortBindGroupLayout, // group(2)
         ],
     });
-    const preprocessPipeline = device.createComputePipeline({
-        label: "preprocess",
+    const preprocessComputePipeline = device.createComputePipeline({
+        label: "preprocess compute pipeline",
         layout: preprocessPipelineLayout,
         compute: {
-            module: device.createShaderModule({ code: preprocessWGSL }),
+            module: device.createShaderModule({
+                label: "preprocess shader module",
+                code: preprocessWGSL,
+            }),
             entryPoint: "preprocess",
             constants: {
                 workgroupSize: C.histogram_wg_size,
@@ -168,7 +177,7 @@ export default function get_renderer(
     });
 
     const preproocessDataDumpBindGroup = device.createBindGroup({
-        label: "preprocess data dump compute group",
+        label: "preprocess data dump bind group",
         layout: preprocessDataDumpBindGroupLayout,
         entries: [
             { binding: 0, resource: { buffer: pc.sh_buffer } },
@@ -187,7 +196,7 @@ export default function get_renderer(
     });
 
     const sort_bind_group = device.createBindGroup({
-        label: "sort",
+        label: "sort bind group",
         layout: sortBindGroupLayout,
         entries: [
             { binding: 0, resource: { buffer: sorter.sort_info_buffer } },
@@ -209,10 +218,35 @@ export default function get_renderer(
     // ===============================================
     //    Create Render Pipeline and Bind Groups
     // ===============================================
+    const gaussianBindGroupLayout = device.createBindGroupLayout({
+        label: "gaussian renderer bind group layout",
+        entries: [
+            {
+                binding: 0,
+                visibility: GPUShaderStage.VERTEX,
+                buffer: { type: "read-only-storage" },
+            },
+            {
+                binding: 1,
+                visibility: GPUShaderStage.VERTEX,
+                buffer: { type: "read-only-storage" },
+            },
+            {
+                binding: 2,
+                visibility: GPUShaderStage.VERTEX | GPUShaderStage.FRAGMENT,
+                buffer: { type: "uniform" },
+            },
+        ],
+    });
+
+    const gaussianPipelineLayout = device.createPipelineLayout({
+        label: "gaussian renderer pipeline layout",
+        bindGroupLayouts: [gaussianBindGroupLayout],
+    });
 
     const gaussianRenderPipeline = device.createRenderPipeline({
         label: "gaussian render pipeline",
-        layout: "auto", // simplified set
+        layout: gaussianPipelineLayout,
         vertex: {
             module: device.createShaderModule({
                 label: "vert shader",
@@ -282,7 +316,7 @@ export default function get_renderer(
         const preprocessComputePass = encoder.beginComputePass({
             label: "preprocess compute pass",
         });
-        preprocessComputePass.setPipeline(preprocessPipeline);
+        preprocessComputePass.setPipeline(preprocessComputePipeline);
         preprocessComputePass.setBindGroup(0, preproocessDataDumpBindGroup);
         preprocessComputePass.setBindGroup(1, uniformsBindGroup);
         preprocessComputePass.setBindGroup(2, sort_bind_group);

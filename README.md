@@ -4,6 +4,11 @@
 
 ## [Live Deployment on my Personal Portfolio Domain Here](https://gaussian-splat-renderer.webgpu.amyliu.dev/)
 
+*NOTE: Unfortunately, my project depends heavily on the state of support for WebGPU on your browser. If there are any incompatibility issues, the page will unfortunately either not load, or load but behave unpredictably. To be specific, through testing, Chrome is the most reliably compatible browser for the codebase in this project.*
+
+*Check [here](https://github.com/gpuweb/gpuweb/wiki/Implementation-Status) for the implementation status of your browser.*
+
+
 ![preview](images/readme/bicycle_preview.gif)
 <img src="images/readme/zoom.gif" alt="crochet zoom" width="600" />
 

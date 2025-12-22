@@ -247,9 +247,14 @@ export default async function init(
         if (ply_file_loaded && cam_file_loaded) {
             params.fps = (1.0 / timeReturn()) * 1000.0;
             time();
-            const encoder = device.createCommandEncoder();
-            const texture_view = context.getCurrentTexture().createView();
+            const encoder = device.createCommandEncoder({
+                label: "command encoder",
+            });
+            const texture_view = context
+                .getCurrentTexture()
+                .createView({ label: "current texture view" });
             renderer.frame(encoder, texture_view);
+
             device.queue.submit([encoder.finish()]);
         }
         requestAnimationFrame(frame);

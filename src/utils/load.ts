@@ -87,7 +87,7 @@ export async function load(file: File, device: GPUDevice) {
 
     // xyz (position), opacity, cov (from rot and scale)
     const gaussian_3d_buffer = device.createBuffer({
-        label: "ply input 3d gaussians data buffer",
+        label: "ply gaussian 3d buffer",
         size: gaussianBufferSize, // buffer size multiple of 4?
         usage: GPUBufferUsage.COPY_DST | GPUBufferUsage.STORAGE,
         mappedAtCreation: true,
@@ -96,7 +96,7 @@ export async function load(file: File, device: GPUDevice) {
 
     // Spherical harmonic function coeffs
     const sh_buffer = device.createBuffer({
-        label: "ply input 3d gaussians data buffer",
+        label: "ply sh buffer",
         size: shBufferSize, // buffer size multiple of 4?
         usage: GPUBufferUsage.COPY_DST | GPUBufferUsage.STORAGE,
         mappedAtCreation: true,

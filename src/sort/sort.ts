@@ -80,6 +80,7 @@ function create_pipelines(device: GPUDevice) {
     });
 
     const bind_group_layout = device.createBindGroupLayout({
+        label: "sort bind group layout",
         entries: [
             // info
             {
@@ -140,7 +141,7 @@ function create_pipelines(device: GPUDevice) {
     return {
         bind_group_layout,
         zero: device.createComputePipeline({
-            // label: 'zero histograms',
+            label: "zero histograms compute pipeline",
             // layout: 'auto',
             layout: pipeline_layout,
             compute: {
@@ -155,6 +156,7 @@ function create_pipelines(device: GPUDevice) {
             },
         }),
         histogram: device.createComputePipeline({
+            label: "histogram compute pipeline",
             layout: pipeline_layout,
             compute: {
                 module: module,
@@ -162,6 +164,7 @@ function create_pipelines(device: GPUDevice) {
             },
         }),
         prefix: device.createComputePipeline({
+            label: "prefix compute pipeline",
             layout: pipeline_layout,
             compute: {
                 module: module,
@@ -173,6 +176,7 @@ function create_pipelines(device: GPUDevice) {
             },
         }),
         scatter_odd: device.createComputePipeline({
+            label: "scatter odd compute pipeline",
             layout: pipeline_layout,
             compute: {
                 module: module,
@@ -188,6 +192,7 @@ function create_pipelines(device: GPUDevice) {
             },
         }),
         scatter_even: device.createComputePipeline({
+            label: "scatter even compute pipeline",
             layout: pipeline_layout,
             compute: {
                 module: module,

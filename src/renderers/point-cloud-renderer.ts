@@ -8,9 +8,9 @@ export default function get_renderer(
     presentation_format: GPUTextureFormat,
     camera_buffer: GPUBuffer,
 ): Renderer {
-    const render_shader = device.createShaderModule({ code: pointcloud_wgsl });
+    const render_shader = device.createShaderModule({ label: "pointcloud shader module", code: pointcloud_wgsl });
     const render_pipeline = device.createRenderPipeline({
-        label: "render",
+        label: "point cloud render pipeline",
         layout: "auto",
         vertex: {
             module: render_shader,

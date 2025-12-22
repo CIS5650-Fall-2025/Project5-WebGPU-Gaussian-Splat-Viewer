@@ -41,13 +41,15 @@ struct CameraUniforms {
     view_inv: mat4x4<f32>,
     proj: mat4x4<f32>,
     proj_inv: mat4x4<f32>,
-    viewport: vec2<f32>,
-    focal: vec2<f32>
+    viewport: vec4<f32>,
+    focal: vec4<f32>
 }
 
 struct SplatParams {
     gaussian_scaling: f32,
     sh_deg: f32,
+    padded_byte_0: f32,
+    padded_byte_1: f32,
 }
 
 struct Gaussian {
@@ -228,10 +230,13 @@ fn preprocess(@builtin(global_invocation_id) gid: vec3<u32>, @builtin(num_workgr
     let lambda1 = mid + sqrt(max(0.1, mid*mid - det));
     let lambda2 = mid - sqrt(max(0.1, mid*mid - det));
     let radiusPixel = ceil(3.0 * sqrt(max(lambda1, lambda2)));
-    let ndc_MaxSize = vec2(2.0 * radiusPixel) / camUnifs.viewport;
+    let ndc_MaxSize = vec2(2.0 * radiusPixel) / camUnifs.viewport.xy;
 
     // sort
     let k = atomicAdd(&sort_infos.keys_size, 1u);
+    if (k >= arrayLength(&quadBuffer)) {
+        return;
+    }
     sort_indices[k] = k;
     sort_depths[k] = bitcast<u32>(100.0 - vs_Pos.z);
 

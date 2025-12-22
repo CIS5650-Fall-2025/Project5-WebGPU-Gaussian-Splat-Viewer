@@ -11,4 +11,7 @@ export default defineConfig({
             fileRegex: /\.wgsl$/,
         }),
     ],
+    server: {
+        hmr: false, // Disables hot module reload
+    },
 });

@@ -1,4 +1,4 @@
-import { Mat3, mat3, Mat4, mat4, Vec3, vec3, Vec2, vec2 } from "wgpu-matrix";
+import { Mat3, mat3, Mat4, mat4, Vec3, vec3, Vec4, vec4, Vec2, vec2 } from "wgpu-matrix";
 import { log } from "../utils/simple-console";
 
 interface CameraJson {
@@ -96,18 +96,9 @@ export async function load_camera_presets(file: File): Promise<CameraPreset[]> {
     });
 }
 
-const c_size_vec2 = 4 * 2;
+const c_size_vec4 = 8 * 2;
 const c_size_mat4 = 4 * 16; // byte size of mat4 (i.e. Float32Array(16))
-const c_size_camera_uniform = 4 * c_size_mat4 + 2 * c_size_vec2;
-interface CameraUniform {
-    view_matrix: Mat4;
-    view_inv_matrix: Mat4;
-    proj_matrix: Mat4;
-    proj_inv_matrix: Mat4;
-
-    viewport: Vec2;
-    focal: Vec2;
-}
+const c_size_camera_uniform = 4 * c_size_mat4 + 2 * c_size_vec4;
 
 export function create_camera_uniform_buffer(device: GPUDevice) {
     return device.createBuffer({
@@ -148,8 +139,8 @@ export class Camera {
     rotation = mat4.create();
     private fovY: number = (45 / 180) * Math.PI;
     private fovX: number;
-    private focal: Vec2 = vec2.create();
-    private viewport: Vec2 = vec2.create();
+    private focal: Vec4 = vec4.create(); // only xy needed but pad to vec4
+    private viewport: Vec4 = vec4.create();
 
     private view_matrix: Mat4 = mat4.identity();
     private proj_matrix: Mat4 = mat4.identity();
@@ -189,9 +180,9 @@ export class Camera {
         intermediate_float_32_array.set(mat4.inverse(this.proj_matrix), offset);
         offset += 16;
         intermediate_float_32_array.set(this.viewport, offset);
-        offset += 2;
+        offset += 4;
         intermediate_float_32_array.set(this.focal, offset);
-        offset += 2;
+        offset += 4;
 
         this.device.queue.writeBuffer(
             this.uniform_buffer,
