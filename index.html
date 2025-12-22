@@ -1,16 +1,45 @@
-<!DOCTYPE html>
+<!doctype html>
 <html lang="en">
-  <head>
-    <meta charset="UTF-8" />
-    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-    <title>WebGPU 3D Gaussian Splat Viewer</title>
-  </head>
-  <body>
-    <div class="console">
-      <h4 id="title">WebGPU 3D Gaussian Splat Viewer</h4>
-      <div id="log"></div>
-    </div>
-    <canvas id="webgpu-canvas" />
-    <script type="module" src="/src/main.ts"></script>
-  </body>
+    <head>
+        <meta charset="UTF-8" />
+        <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+        <title>3D Gaussian Splat Renderer · WebGPU · Amy Liu</title>
+
+        <link rel="stylesheet" href="./src/style.css" />
+        <link
+            rel="icon"
+            type="image/png"
+            href="favicon/favicon-96x96.png"
+            sizes="96x96"
+        />
+        <link rel="icon" type="image/svg+xml" href="favicon/favicon.svg" />
+        <link rel="shortcut icon" href="favicon/favicon.ico" />
+        <link
+            rel="apple-touch-icon"
+            sizes="180x180"
+            href="favicon/apple-touch-icon.png"
+        />
+        <meta name="apple-mobile-web-app-title" content="Amy-is-WebGPU" />
+        <link rel="manifest" href="favicon/site.webmanifest" />
+    </head>
+    <body>
+        <div class="console">
+            <h4 id="title">WebGPU 3D Gaussian Splat Renderer</h4>
+            <div id="log-container">
+                <div id="log"></div>
+            </div>
+        </div>
+        <canvas id="webgpu-canvas" />
+        <script type="module" src="./src/main.ts"></script>
+        <script is:inline>
+            function hideLogContainer() {
+                const element = document.getElementById("log-container");
+
+                element.classList.toggle("hidden-class");
+
+                const button = document.getElementById("hide-logs-button");
+                button.classList.toggle("flipped-class");
+            }
+        </script>
+    </body>
 </html>

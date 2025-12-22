@@ -1,14 +1,17 @@
-import rawPlugin from 'vite-raw-plugin';
-import { defineConfig } from 'vite'
+import rawPlugin from "vite-raw-plugin";
+import { defineConfig } from "vite";
 
 export default defineConfig({
     build: {
-        target: 'esnext'
+        target: "esnext",
     },
-    base: process.env.GITHUB_ACTIONS_BASE || undefined,
+    base: "",
     plugins: [
         rawPlugin({
             fileRegex: /\.wgsl$/,
         }),
     ],
-})
+    server: {
+        hmr: false, // Disables hot module reload
+    },
+});
