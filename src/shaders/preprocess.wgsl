@@ -35,30 +35,6 @@ struct SortInfos {
     odd_pass: u32,
 }
 
-struct CameraUniforms {
-    view: mat4x4<f32>,
-    view_inv: mat4x4<f32>,
-    proj: mat4x4<f32>,
-    proj_inv: mat4x4<f32>,
-    viewport: vec2<f32>,
-    focal: vec2<f32>
-};
-
-struct RenderSettings {
-    gaussian_scaling: f32,
-    sh_deg: f32,
-}
-
-struct Gaussian {
-    pos_opacity: array<u32,2>,
-    rot: array<u32,2>,
-    scale: array<u32,2>
-};
-
-struct Splat {
-    //TODO: store information for 2D splat rendering
-};
-
 //TODO: bind your data here
 @group(2) @binding(0)
 var<storage, read_write> sort_infos: SortInfos;
@@ -69,10 +45,29 @@ var<storage, read_write> sort_indices : array<u32>;
 @group(2) @binding(3)
 var<storage, read_write> sort_dispatch: DispatchIndirect;
 
+@group(0) @binding(0)
+var<uniform> camera: CameraUniforms;
+@group(0) @binding(1)
+var<storage, read> gaussians : array<Gaussian>;
+@group(0) @binding(2)
+var<storage, read> sh_buf : array<u32>;
+
+@group(1) @binding(0)
+var<storage, read_write> splats : array<Splat>;
+@group(1) @binding(1)
+var<uniform> settings: RenderSettings;
+
 /// reads the ith sh coef from the storage buffer 
 fn sh_coef(splat_idx: u32, c_idx: u32) -> vec3<f32> {
     //TODO: access your binded sh_coeff, see load.ts for how it is stored
-    return vec3<f32>(0.0);
+    let resid = c_idx % 2u;
+    let ind = splat_idx * 24u + (c_idx >> 1u) * 3u + resid;
+    let rg = unpack2x16float(sh_buf[ind]);
+    let ba = unpack2x16float(sh_buf[ind + 1u]);
+    if (resid == 0u) {
+        return vec3<f32>(rg, ba.x);
+    }
+    return vec3<f32>(rg.y, ba);
 }
 
 // spherical harmonics evaluation with Condon–Shortley phase
@@ -108,11 +103,131 @@ fn computeColorFromSH(dir: vec3<f32>, v_idx: u32, sh_deg: u32) -> vec3<f32> {
     return  max(vec3<f32>(0.), result);
 }
 
+fn quaternion_to_rotation_matrix(q: vec4<f32>) -> mat3x3<f32> {
+    let r = q.x;
+    let x = q.y;
+    let y = q.z;
+    let z = q.w;
+    return mat3x3<f32>(
+        1.f - 2.f * (y * y + z * z), 2.f * (x * y - r * z), 2.f * (x * z + r * y),
+        2.f * (x * y + r * z), 1.f - 2.f * (x * x + z * z), 2.f * (y * z - r * x),
+        2.f * (x * z - r * y), 2.f * (y * z + r * x), 1.f - 2.f * (x * x + y * y),
+    );
+}
+
+fn view_position_to_jacobian_matrix(pos_view: vec4<f32>, focal: vec2<f32>) -> mat3x3<f32> {
+    let x_view = pos_view.x;
+    let y_view = pos_view.y;
+    let z_view = pos_view.z;
+    let fx = focal.x;
+    let fy = focal.y;
+    return mat3x3<f32>(
+        fx / z_view, 0.0f, -fx * x_view / (z_view * z_view),
+        0.0f, fy / z_view, -fy * y_view / (z_view * z_view),
+        0.0f, 0.0f, 0.0f,
+    );
+}
+
+fn cov3d_to_cov2d(
+    mat_cov3d: mat3x3<f32>,
+    mat_jacobian: mat3x3<f32>,
+    view_matrix: mat4x4<f32>
+) -> vec3<f32> {
+    let mat_view = mat3x3<f32>(view_matrix[0].xyz, view_matrix[1].xyz, view_matrix[2].xyz);
+    let mat_t = transpose(mat_view) * mat_jacobian;
+    let mat_cov = transpose(mat_t) * mat_cov3d * mat_t;
+    return vec3<f32>(mat_cov[0][0] + 0.3f, mat_cov[0][1], mat_cov[1][1] + 0.3f);
+}
+
 @compute @workgroup_size(workgroupSize,1,1)
 fn preprocess(@builtin(global_invocation_id) gid: vec3<u32>, @builtin(num_workgroups) wgs: vec3<u32>) {
     let idx = gid.x;
-    //TODO: set up pipeline as described in instruction
+    if (idx >= arrayLength(&gaussians)) {
+        return;
+    }
+
+    let gaussian = gaussians[idx];
+    let xy = unpack2x16float(gaussian.pos_opacity[0]);
+    let zw = unpack2x16float(gaussian.pos_opacity[1]);
+    let pos_world = vec4<f32>(xy.x, xy.y, zw.x, 1.0f);
+    let pos_view = camera.view * pos_world;
+
+    // z culling
+    if (pos_view.z < 1e-3f) {
+        return;
+    }
+
+    let pos_clip = camera.proj * pos_view;
+    let pos_ndc = pos_clip.xyz / (pos_clip.w + 1e-6f);
+
+    // xy culling
+    if (abs(pos_ndc.x) > 1.2f || abs(pos_ndc.y) > 1.2f) {
+        return;
+    }
+
+    // scaling
+    let s01 = unpack2x16float(gaussian.scale[0]);
+    let s23 = unpack2x16float(gaussian.scale[1]);
+    let scale = exp(vec3<f32>(s01.x, s01.y, s23.x)) * settings.gaussian_scaling;
+    let mat_scale = mat3x3<f32>(
+        scale.x, 0.0f, 0.0f,
+        0.0f, scale.y, 0.0f,
+        0.0f, 0.0f, scale.z,
+    );
+
+    // rotation
+    let quaternion = normalize(
+        vec4<f32>(
+            unpack2x16float(gaussian.rot[0]),
+            unpack2x16float(gaussian.rot[1]),
+        )
+    );
+    let mat_rotation = quaternion_to_rotation_matrix(quaternion);
+
+    // jacobian
+    let mat_jacobian = view_position_to_jacobian_matrix(pos_view, camera.focal);
+
+    // cov3d
+    let mat_m = mat_scale * mat_rotation;
+    let mat_cov3d = transpose(mat_m) * mat_m;
+
+    // cov2d
+    let vec_cov2d = cov3d_to_cov2d(mat_cov3d, mat_jacobian, camera.view);
+
+    // radius
+    let a = vec_cov2d.x;
+    let b = vec_cov2d.y;
+    let c = vec_cov2d.z;
+	let det = (a * c - b * b);
+	if (det <= 0.0f) {
+        return;
+    }
+    let mid = 0.5f * (a + c);
+	let lambda1 = mid + sqrt(max(0.1f, mid * mid - det));
+	let lambda2 = mid - sqrt(max(0.1f, mid * mid - det));
+	let radius = ceil(3.0f * sqrt(max(lambda1, lambda2)));
+
+	let det_inv = 1.0f / det;
+	let conic = vec3<f32>(c * det_inv, -b * det_inv, a * det_inv);
+
+    let rgb = computeColorFromSH(normalize(pos_view.xyz), idx, u32(settings.sh_deg));
+    let opacity = 1.0f / (1.0f + exp(-zw.y));
+
+    let write_idx = atomicAdd(&sort_infos.keys_size, 1u);
+
+    sort_indices[write_idx] = write_idx;
+    sort_depths[write_idx] = 0xFFFFFFFFu ^ bitcast<u32>(-pos_view.z);
+
+    splats[write_idx].center = pack2x16float(pos_ndc.xy);
+    splats[write_idx].size = pack2x16float(0.5f * camera.viewport);
+    splats[write_idx].rgba[0] = pack2x16float(rgb.xy);
+    splats[write_idx].rgba[1] = pack2x16float(vec2<f32>(rgb.z, opacity));
+    splats[write_idx].conic[0] = pack2x16float(conic.xy);
+    splats[write_idx].conic[1] = pack2x16float(vec2<f32>(conic.z, radius));
 
     let keys_per_dispatch = workgroupSize * sortKeyPerThread; 
     // increment DispatchIndirect.dispatchx each time you reach limit for one dispatch of keys
+    if ((write_idx % keys_per_dispatch) == 0u) {
+        _ = atomicAdd(&sort_dispatch.dispatch_x, 1u);
+    }
 }
