@@ -41,7 +41,9 @@ struct CameraUniforms {
     proj: mat4x4<f32>,
     proj_inv: mat4x4<f32>,
     viewport: vec2<f32>,
-    focal: vec2<f32>
+    _pad1: vec2<f32>,
+    focal: vec2<f32>,
+    _pad2: vec2<f32>
 };
 
 struct RenderSettings {
@@ -56,10 +58,27 @@ struct Gaussian {
 };
 
 struct Splat {
-    //TODO: store information for 2D splat rendering
+    NDCpos: vec4<f32>,
+    conic: vec3<f32>,
+    radius: f32,
+    color: vec3<f32>,
+    opacity: f32
 };
 
 //TODO: bind your data here
+
+// CAMERA AND POINT GUASSIAN DATA:
+@group(0) @binding(0)
+var<uniform> camera: CameraUniforms;
+
+@group(1) @binding(0)
+var<storage,read> gaussians : array<Gaussian>;
+@group(1) @binding(1)
+var<storage, read> sh_coeffs: array<u32>;
+@group(1) @binding(2)
+var<uniform> gauss_mult: f32;
+
+// SORTS
 @group(2) @binding(0)
 var<storage, read_write> sort_infos: SortInfos;
 @group(2) @binding(1)
@@ -69,10 +88,38 @@ var<storage, read_write> sort_indices : array<u32>;
 @group(2) @binding(3)
 var<storage, read_write> sort_dispatch: DispatchIndirect;
 
+// SPLAT BINGS
+@group(3) @binding(0)
+var<storage, read_write> splatList : array<Splat>;
+
+@group(3) @binding(1)
+var<storage, read_write> splatIndexList : array<u32>;
+
+@group(3) @binding(2)
+var<storage, read_write> indirect_params: array<u32>;
+
+
 /// reads the ith sh coef from the storage buffer 
 fn sh_coef(splat_idx: u32, c_idx: u32) -> vec3<f32> {
     //TODO: access your binded sh_coeff, see load.ts for how it is stored
-    return vec3<f32>(0.0);
+    let base_u32_idx = splat_idx * 24u;
+    let coef_offset = c_idx * 3u;
+    
+    let u32_offset = coef_offset / 2u;
+    let is_even = (coef_offset % 2u) == 0u;
+    
+    let packed0 = sh_coeffs[base_u32_idx + u32_offset];
+    let packed1 = sh_coeffs[base_u32_idx + u32_offset + 1u];
+    
+    if (is_even) {
+        let rg = unpack2x16float(packed0);
+        let bx = unpack2x16float(packed1);
+        return vec3<f32>(rg.x, rg.y, bx.x);
+    } else {
+        let xr = unpack2x16float(packed0);
+        let gb = unpack2x16float(packed1);
+        return vec3<f32>(xr.y, gb.x, gb.y);
+    }
 }
 
 // spherical harmonics evaluation with Condon–Shortley phase
@@ -112,6 +159,168 @@ fn computeColorFromSH(dir: vec3<f32>, v_idx: u32, sh_deg: u32) -> vec3<f32> {
 fn preprocess(@builtin(global_invocation_id) gid: vec3<u32>, @builtin(num_workgroups) wgs: vec3<u32>) {
     let idx = gid.x;
     //TODO: set up pipeline as described in instruction
+
+    // IDENTITY OPS ON SORT BUFFERS SO THEY DON"T GET CUT
+    if (idx == 0u) {
+    //     let np = sort_infos.passes;
+    //     sort_infos.passes = np;
+
+    //     if (arrayLength(&sort_depths) > 0u) {
+    //         let v = sort_depths[0];
+    //         sort_depths[0] = v;
+    //     }
+
+    //     if (arrayLength(&sort_indices) > 0u) {
+    //         let i = sort_indices[0];
+    //         sort_indices[0] = i;
+    //     }
+
+        let dy = sort_dispatch.dispatch_y;
+        sort_dispatch.dispatch_y = dy;
+    }
+
+    if (idx >= arrayLength(&gaussians)) {
+        return;
+    }
+
+    // WE GONNA START BY JUST OUTPUTTING SPLAT DATA
+    let vertex = gaussians[idx]; 
+    let a = unpack2x16float(vertex.pos_opacity[0]);
+    let b = unpack2x16float(vertex.pos_opacity[1]);
+    let pos = vec4<f32>(a.x, a.y, b.x, 1.);
+
+    let s1 = unpack2x16float(vertex.scale[0]);
+    let s2 = unpack2x16float(vertex.scale[1]);
+    //let scale = vec4<f32>(s1.x, s1.y, s2.x, 1.0);
+    let scale = exp(vec3<f32>(s1.x, s1.y, s2.x));
+
+    let r1 = unpack2x16float(vertex.rot[0]);
+    let r2 = unpack2x16float(vertex.rot[1]);
+    let rot = vec4<f32>(r1.x, r1.y, r2.x, r2.y);
+
+    let viewPos = camera.view *  pos;
+    let clipPos = camera.proj * viewPos;
+
+    // CULLING
+    if (clipPos.w  > 0.0 &&  
+        clipPos.x >= -clipPos.w * 1.2 && clipPos.x <= clipPos.w * 1.2 &&
+        clipPos.y >= -clipPos.w * 1.2 && clipPos.y <= clipPos.w * 1.2 && 
+        clipPos.z >= 0.0 && clipPos.z <= clipPos.w ) {
+        
+        // CALCULATE COV
+        let normRot = normalize(rot);
+        let r = normRot.x;
+        let x = normRot.y;
+        let y = normRot.z;
+        let z = normRot.w;
+
+        // let R = mat3x3f(
+        //     1.f - 2.f * (y * y + z * z), 2.f * (x * y - r * z), 2.f * (x * z + r * y),
+        //     2.f * (x * y + r * z), 1.f - 2.f * (x * x + z * z), 2.f * (y * z - r * x),
+        //     2.f * (x * z - r * y), 2.f * (y * z + r * x), 1.f - 2.f * (x * x + y * y)
+        // );
+
+        let R = transpose(mat3x3f(
+            1.f - 2.f * (y * y + z * z), 2.f * (x * y - r * z), 2.f * (x * z + r * y),
+            2.f * (x * y + r * z), 1.f - 2.f * (x * x + z * z), 2.f * (y * z - r * x),
+            2.f * (x * z - r * y), 2.f * (y * z + r * x), 1.f - 2.f * (x * x + y * y)
+        ));
+
+        let gaussian_mult = gauss_mult; // CHANGE TO GAUSSIAN_MULTIPLIER LATER
+        let S = mat3x3f(
+            gaussian_mult * scale.x, 0.0, 0.0,
+            0.0, gaussian_mult * scale.y, 0.0,
+            0.0, 0.0, gaussian_mult * scale.z
+        );
+
+        // let M = R * S;
+        // let Sigma3D = M * transpose(M);
+        let M = R * S;
+
+
+        let W = (mat3x3f(
+            camera.view[0].xyz,
+            camera.view[1].xyz,
+            camera.view[2].xyz
+        ));
+
+        let M_cam = (W) * M;  // or W * M
+        let Sigma3D_cam = M_cam * transpose(M_cam);
+        
+        // Use PIXEL focal lengths, not projection matrix values!
+        let fx = camera.focal.x;  // focal_x stored in focal[1]
+        let fy = -camera.focal.y;  // focal_y stored in focal[0]
+
+
+        let tz = viewPos.z;
+        let tz2 = tz * tz;
+
+        let J = mat3x3f(
+            fx / tz, 0.0, -fx * viewPos.x / tz2,
+            0.0, fy / tz, -fy * viewPos.y / tz2,
+            0.0, 0.0, 0.0
+        );
+
+        //let T = J * W;
+        //var Sigma2D = T * Sigma3D * transpose(T);
+        var Sigma2D = J * Sigma3D_cam * transpose(J);
+
+        // Low-pass filter (in pixel space, 0.3 pixels is reasonable)
+        // Sigma2D[0][0] += 0.3;
+        // Sigma2D[1][1] += 0.3;
+
+        let cov = vec3f(Sigma2D[0][0], Sigma2D[0][1], Sigma2D[1][1]);
+        let det = (cov.x * cov.z - cov.y * cov.y);
+        if (det == 0.0f) { return; }
+
+        // CONIC
+        let det_inv = 1.f / det;
+        let conic = vec3f(cov.z * det_inv, -cov.y * det_inv, cov.x * det_inv);
+
+        // RADIUS
+        let mid = 0.5f * (cov.x + cov.z);
+        let lambda1 = mid + sqrt(max(0.1f, mid * mid - det));
+        let lambda2 = mid - sqrt(max(0.1f, mid * mid - det));
+        let radius = ceil(3.f * sqrt(max(lambda1, lambda2)));
+
+        // SH COLLORS
+        let cam_pos = camera.view_inv[3].xyz;
+        let view_dir = normalize(cam_pos - pos.xyz);
+        let sh_deg = 3u; // HARD CODED DEG FOR NOW, USE IN COMBO WITH THE OTHER THING
+        let color = computeColorFromSH(view_dir, idx, sh_deg);
+
+        // CHECK FOR BAD VALUES
+        if (det <= 0.0001f) { 
+            return;
+        }
+
+        let culledIdx = atomicAdd(&sort_infos.keys_size, 1u);
+        if (culledIdx >= arrayLength(&splatIndexList)) {
+            return;
+        }
+
+        splatIndexList[culledIdx] = idx;
+        splatList[idx].NDCpos = clipPos / clipPos.w;
+        splatList[idx].conic = conic;
+        splatList[idx].radius = radius;
+        splatList[idx].color = color;
+        //splatList[idx].opacity = b.y;
+        splatList[idx].opacity = 1.0 / (1.0 + exp(-b.y));
+
+        // STORE DEPTH AND INDICES FOR SORTING LATTER
+        let u = bitcast<u32>(-viewPos.z);
+        let mask = select(0xFFFFFFFFu, 0x80000000u, (u & 0x80000000u) == 0u);
+        let depth_uint = u ^ mask;
+        sort_depths[culledIdx] = depth_uint;
+        sort_indices[culledIdx] = culledIdx;
+    }
+
+    if (idx == 0u) {
+        indirect_params[0] = 6u;
+        indirect_params[1] = atomicLoad(&sort_infos.keys_size);  
+        indirect_params[2] = 0u;
+        indirect_params[3] = 0u;
+    }
 
     let keys_per_dispatch = workgroupSize * sortKeyPerThread; 
     // increment DispatchIndirect.dispatchx each time you reach limit for one dispatch of keys
